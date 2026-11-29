@@ -222,15 +222,13 @@ class Reservations {
       );
     }
     final shelf = Bookshelf(context);
-    // **予約した本も本棚の「読みたい」に入れる**（2026-09-21）。予約は読む意思を消さない。
-    // 読んだ・本棚から外すの明示指定は上書きしない。返却は既存の規則で読んだへ移す。
-    final current = shelf
-        .read(bookId: bookId, includeHidden: true)
-        .firstOrNull
-        ?.state;
-    if (wanted || current == 'none') {
-      shelf.emitState(bookId, 'wanted', now: now);
-    }
+    // **予約した本は常に本棚の「読みたい」に入れる**（2026-09-21、2026-11-30 に例外を外した）。
+    // 読みたい＝未読で読むつもりの本で、所蔵や手続きの有無を問わない。予約は読む意思である。
+    //
+    // 読んだ本（再読）・本棚から外した本も読みたいへ戻す。過去の返却と手動の読んだは履歴に
+    // 残り、新しい返却は `first_return_basis` が新しい指定と一致するので既存の規則で読んだへ
+    // 移る。既に読みたいなら `emitState` が何も書かない。
+    shelf.emitState(bookId, 'wanted', now: now);
     return bookId;
   });
 }

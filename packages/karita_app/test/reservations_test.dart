@@ -164,6 +164,30 @@ void main() {
     },
   );
 
+  // **予約は常に読みたいへ入れる**（2026-11-30）。読んだ本の再読と、本棚から外した本の
+  // 予約も読む意思である。過去の読んだは履歴に残り、新しい返却で読んだへ戻る。
+  for (final from in ['read', 'removed']) {
+    test('reserving a $from book moves it to wanted; the next return reads', () {
+      save(wanted: true);
+      app.setShelfState(book.id, from);
+      save(systems: ['Tokyo_Koto']);
+      ShelfBook row() =>
+          app.loadBookshelf(bookId: book.id, includeHidden: true).single;
+      expect(row().state, 'wanted');
+      expect(row().activeStatuses, ['reserved']);
+      if (from == 'read') {
+        expect(row().histories.where((h) => h.manual), hasLength(1));
+      }
+      final loanId =
+          app.db.select('SELECT id FROM loans WHERE book_id = ?', [
+                book.id,
+              ]).single['id']
+              as String;
+      app.updateLoan(loanId: loanId, action: 'return');
+      expect(row().state, 'read');
+    });
+  }
+
   test('returned record allows another reservation', () {
     save(systems: ['Tokyo_Koto']);
     app.db.execute("UPDATE loans SET status = 'returned' WHERE book_id = ?", [

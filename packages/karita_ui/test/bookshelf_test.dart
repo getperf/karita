@@ -414,11 +414,142 @@ void main() {
       find.descendant(of: row, matching: find.text('読みたい ›')),
       findsOneWidget,
     );
+    // 区分と予約日を添える（2026-11-30）。予約日は保存した日。
+    final today = app.loadActiveLoans().firstWhere(
+      (l) => l.bookId == reserved.id,
+    );
     expect(
-      find.descendant(of: row, matching: find.text('予約中')),
+      find.descendant(
+        of: row,
+        matching: find.text(
+          '予約中 ${today.systemName} ${today.reservedOn!.substring(5)}',
+        ),
+      ),
       findsOneWidget,
     );
+    // 手続き中の本は蔵書を照会しない。
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.byKey(ValueKey('shelf.holdings.${reserved.id}')),
+      ),
+      findsNothing,
+    );
     expect(tester.takeException(), isNull);
+  });
+
+  group('予約中・貸出中の絞込み（2026-11-30）', () {
+    String add(String title) {
+      final book = ReservationBook(
+        id: app.reservationBookId(null),
+        title: title,
+        authors: const ['著者'],
+      );
+      app.saveReservation(
+        book: book,
+        operationId: app.newReservationId(),
+        systems: ['Tokyo_Koto'],
+        wanted: false,
+      );
+      return app.db.select(
+            "SELECT id FROM loans WHERE book_id = ? AND status = 'reserved'",
+            [book.id],
+          ).single['id']
+          as String;
+    }
+
+    String bookOf(String loanId) =>
+        app.db.select('SELECT book_id FROM loans WHERE id = ?', [
+              loanId,
+            ]).single['book_id']
+            as String;
+
+    List<String> order(WidgetTester tester, List<String> books) {
+      final rows = {
+        for (final b in books)
+          b: tester.getTopLeft(find.byKey(ValueKey('shelf.row.$b'))).dy,
+      };
+      return [...books]..sort((a, b) => rows[a]!.compareTo(rows[b]!));
+    }
+
+    testWidgets('予約中は予約日の古い順、貸出中は取置中と混ぜて期限の早い順', (tester) async {
+      final late = add('並び 新しい予約');
+      final early = add('並び 古い予約');
+      final borrowed = add('並び 貸出');
+      final ready = add('並び 取置');
+      app.updateLoan(
+        loanId: late,
+        action: 'correct-reserved-date',
+        reservedOn: '2026-03-15',
+      );
+      app.updateLoan(
+        loanId: early,
+        action: 'correct-reserved-date',
+        reservedOn: '2025-11-02',
+      );
+      app.updateLoan(loanId: borrowed, action: 'borrow', dueOn: '2026-12-12');
+      app.updateLoan(
+        loanId: ready,
+        action: 'ready-for-pickup',
+        pickupDueOn: '2026-12-05',
+      );
+      await pump(tester, size: const Size(480, 2400));
+      await tester.enterText(find.byKey(const ValueKey('shelf.search')), '並び');
+      await tester.pumpAndSettle();
+
+      await tap(tester, find.byKey(const ValueKey('shelf.filter.reserved')));
+      expect(order(tester, [bookOf(late), bookOf(early)]), [
+        bookOf(early),
+        bookOf(late),
+      ]);
+      expect(
+        find.byKey(ValueKey('shelf.row.${bookOf(borrowed)}')),
+        findsNothing,
+      );
+      expect(find.textContaining('予約中 '), findsNWidgets(2));
+      expect(find.textContaining(' 11-02'), findsOneWidget);
+      expect(find.byKey(const ValueKey('shelf.holdings.check')), findsNothing);
+
+      await tap(tester, find.byKey(const ValueKey('shelf.filter.borrowed')));
+      expect(find.byKey(ValueKey('shelf.row.${bookOf(late)}')), findsNothing);
+      expect(order(tester, [bookOf(borrowed), bookOf(ready)]), [
+        bookOf(ready),
+        bookOf(borrowed),
+      ]);
+      expect(find.textContaining('取置中 '), findsOneWidget);
+      expect(find.textContaining(' 12-12'), findsOneWidget);
+      expect(find.text('2冊'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('複数区の手続きは1行に並べ、狭い幅では件の切れ目で折り返す', (tester) async {
+      final book = ReservationBook(
+        id: app.reservationBookId('9784274219337'),
+        isbn13: '9784274219337',
+        title: '二区の本',
+        authors: const ['著者'],
+      );
+      // 常用館は fixture が東京都の2区に持っている。
+      app.saveReservation(
+        book: book,
+        operationId: app.newReservationId(),
+        systems: ['Tokyo_Koto', 'Tokyo_Edogawa'],
+        wanted: false,
+      );
+      await pump(tester, size: const Size(300, 1000));
+      await tester.enterText(find.byKey(const ValueKey('shelf.search')), '二区');
+      await tester.pumpAndSettle();
+      final line = find.byKey(ValueKey('shelf.loans.${book.id}'));
+      expect(line, findsOneWidget);
+      final parts = find.descendant(of: line, matching: find.byType(Text));
+      expect(parts, findsNWidgets(2));
+      expect(
+        tester.widget<Text>(parts.first).data,
+        endsWith('、'),
+        reason: '件と件の間は「、」',
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 
   testWidgets(
