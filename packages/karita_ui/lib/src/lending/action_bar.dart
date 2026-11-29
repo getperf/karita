@@ -125,7 +125,74 @@ class LendingActionBar extends ConsumerWidget {
       await _openPreferredBranchGate(context, ref, preferred);
       return;
     }
+    if (!context.mounted) return;
+    if (!await _settlePendingDraft(context, ref)) return;
     await ref.read(reservationProvider.notifier).startFromLending(systemId);
+  }
+
+  /// **予約画面に登録途中の本があれば、カーリルを開く前に止める**（2026-11-29）。
+  ///
+  /// 止めないと、送った本は受信待ちへ回り、タブも替わらず、この区から始めた文脈（区の初期
+  /// 選択と保存後の戻り先）も失われる。手入力の下書きも止める — 届いた本が黙って置き換え、
+  /// 入力が消えるからである。
+  ///
+  /// **受信待ちがあるとき（と保存中）は［予約画面で続ける］だけにする。** 取り消しても受信待ちの
+  /// 先頭が次の下書きになり、同じ確認にまた当たる。
+  ///
+  /// 戻り値は、カーリルを開いてよいか。
+  Future<bool> _settlePendingDraft(BuildContext context, WidgetRef ref) async {
+    final reservation = ref.read(reservationProvider);
+    final draft = reservation.draft;
+    if (draft == null) return true;
+    final title = draft.title.trim().isNotEmpty
+        ? draft.title.trim()
+        : draft.isbn ?? '書名未入力';
+    final waiting = reservation.waiting.length;
+    final canDiscard = waiting == 0 && !reservation.saving;
+    final choice = await showDialog<_PendingChoice>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('lending.pending'),
+        title: const Text('予約画面に登録途中の本があります'),
+        content: Text(
+          [
+            '「$title」',
+            if (waiting > 0) '受信待ちの$waiting冊も先に登録か取消をしてください。',
+          ].join('\n'),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('lending.pending.close'),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('閉じる'),
+          ),
+          if (canDiscard)
+            TextButton(
+              key: const ValueKey('lending.pending.discard'),
+              onPressed: () =>
+                  Navigator.of(context).pop(_PendingChoice.discard),
+              child: const Text('取り消してカーリルへ'),
+            ),
+          FilledButton(
+            key: const ValueKey('lending.pending.resume'),
+            onPressed: () => Navigator.of(context).pop(_PendingChoice.resume),
+            child: const Text('予約画面で続ける'),
+          ),
+        ],
+      ),
+    );
+    switch (choice) {
+      case _PendingChoice.resume:
+        ref.read(currentTabProvider.notifier).select(ShellTab.reserve);
+        return false;
+      case _PendingChoice.discard:
+        final notifier = ref.read(reservationProvider.notifier);
+        notifier.discard();
+        // 取消が通らなかった（保存が始まった等）ならカーリルへは進まない。
+        return ref.read(reservationProvider).draft == null;
+      case null:
+        return false;
+    }
   }
 
   Future<void> _openPreferredBranchGate(
@@ -165,3 +232,5 @@ class LendingActionBar extends ConsumerWidget {
     );
   }
 }
+
+enum _PendingChoice { resume, discard }
