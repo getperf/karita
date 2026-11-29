@@ -790,71 +790,24 @@ void main() {
     }
   });
 
-  /// **追加は台帳に在る書誌からである**（`lending.md` §5・§6）。江戸川は期限切れの1件だけを
-  /// 持つ区で、生きた記録が無い＝一覧が空の区でも足せることを兼ねて見る。
-  testWidgets('［台帳から追加］で台帳の書誌を予約中として足す', (tester) async {
-    final container = await pump(tester);
+  /// **追加の入口はカーリル1つである**（2026-11-29、［台帳から追加］を廃止）。
+  testWidgets('下部バーの追加はカーリルだけ', (tester) async {
+    await pump(tester);
     await openArea(tester, 'Tokyo_Edogawa');
-    expect(
-      container
-          .read(lendingProvider)
-          .sectionOf('Tokyo_Edogawa', LendingSection.reserved),
-      isEmpty,
-    );
-
-    await tapRow(tester, const ValueKey('lending.add.open'));
-    expect(find.byKey(const ValueKey('lending.add.dialog')), findsOneWidget);
-    // **受取館は選ばせない。** 常用館を読み取り専用で出すだけである（§5）。
-    expect(find.textContaining('（常用館）'), findsOneWidget);
-
-    final book = container
-        .read(lendingAddCandidatesProvider('Tokyo_Edogawa'))
-        .first;
-    await tester.tap(find.byKey(ValueKey('lending.add.book.${book.id}')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('lending.add.commit')));
-    await tester.pumpAndSettle();
-
-    final added = container
-        .read(lendingProvider)
-        .sectionOf('Tokyo_Edogawa', LendingSection.reserved);
-    expect(added, hasLength(1));
-    final row = container.read(lendingProvider).rows[added.single]!;
-    expect(row.status, equals('reserved'));
-    expect(row.bookId, equals(book.id));
-    expect(row.pickupLibraryId, isNotNull, reason: '受取館は常用館から決まる');
-    expect(find.byKey(ValueKey('lending.row.${added.single}')), findsOneWidget);
-  });
-
-  testWidgets('追加の候補に、この地区で生きている本は出ない', (tester) async {
-    final container = await pump(tester);
-    final live = container
-        .read(lendingProvider)
-        .rows[loanIn(container, 'Tokyo_Katsushika', 'reserved')]!;
-    final candidates = container.read(
-      lendingAddCandidatesProvider('Tokyo_Katsushika'),
-    );
-    expect(candidates.map((book) => book.id), isNot(contains(live.bookId)));
-    // **別の区では候補に戻る。** 除外はこの区の記録だけを見る。
-    expect(
-      container
-          .read(lendingAddCandidatesProvider('Tokyo_Edogawa'))
-          .map((book) => book.id),
-      contains(live.bookId),
-    );
+    expect(find.text('カーリルで探す（新しい本）'), findsOneWidget);
+    expect(find.text('台帳から追加'), findsNothing);
   });
 
   /// `lending.md` §4「常用館が未設定のシステムでは予約を記録できない」。**保存まで進ませず、
   /// 本を選ばせる前に止める。** 墨田だけが未設定の区である（デモ fixture）。
-  testWidgets('常用館が決まっていない区では、追加の前に図書館管理へ渡す', (tester) async {
+  testWidgets('常用館が決まっていない区では、カーリルを開く前に図書館管理へ渡す', (tester) async {
     final container = await pump(tester);
     await openArea(tester, 'Tokyo_Sumida');
-    await tapRow(tester, const ValueKey('lending.add.open'));
+    await tapRow(tester, const ValueKey('lending.calil.open'));
 
-    expect(find.byKey(const ValueKey('lending.add.dialog')), findsNothing);
-    expect(find.byKey(const ValueKey('lending.add.preferred')), findsOneWidget);
+    expect(find.byKey(const ValueKey('lending.preferred')), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('lending.add.preferred.open')));
+    await tester.tap(find.byKey(const ValueKey('lending.preferred.open')));
     await tester.pumpAndSettle();
     expect(container.read(currentTabProvider), equals(ShellTab.settings));
     expect(
@@ -926,7 +879,7 @@ void main() {
     await openArea(tester, 'Tokyo_Koto');
 
     expect(
-      find.byKey(const ValueKey('lending.add.open')),
+      find.byKey(const ValueKey('lending.calil.open')),
       findsNothing,
       reason: '常用館を設定しに行く先が無い',
     );
@@ -1032,9 +985,6 @@ void main() {
       await shoot('select');
       container.read(lendingSelectionProvider.notifier).end();
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('lending.add.open')));
-      await tester.pumpAndSettle();
-      await shoot('add');
     });
   }
 }

@@ -791,61 +791,6 @@ class Lending extends _$Lending {
     );
   }
 
-  /// この区へ1冊足す。**台帳に在る書誌を予約中として記録する。**
-  ///
-  /// **業務の口は予約画面と同じ `saveReservation` である**（`lending.md` §5 が定める形）。
-  /// 受取館は常用館から決まり、**選ばせない** — §5 の「`予約` では館を選ばせない」をこの
-  /// 入口でも守る。違う館へ行くなら、足した行の受取館リンクから直す（§4）。
-  ///
-  /// **新しい書誌はここから入らない。** 外へ問い合わせる書誌検索はこの画面が扱わないもので
-  /// ある（§6）。候補は [lendingAddCandidatesProvider] が台帳から出す。
-  ///
-  /// **並びは組み直さない。** 足した行は予約中の枠の末尾へ付き、次の `↻ 更新` で本来の位置
-  /// へ入る。
-  void addBook({required String systemId, required ReservationBook book}) {
-    if (state.unread) return refresh();
-    final composition = ref.read(compositionProvider);
-    try {
-      composition.saveReservation(
-        book: book,
-        operationId: composition.newReservationId(),
-        systems: [systemId],
-        wanted: false,
-      );
-    } on Object catch (error) {
-      state = state.copy(
-        message: lendingAddIssueMessage(lendingIssueCode(error)),
-      );
-      return;
-    }
-    if (!ref.mounted) return;
-    // **立った Loan の id を画面で組み立てない。** `deterministicId(entityLoan, …)` は業務層
-    // の持ち物で、写すと id の作り方が2箇所になる。読み直して、この区でまだ持っていない行を
-    // 拾う。
-    final added = [
-      for (final item in composition.loadActiveLoans(
-        asOf: state.asOf.isEmpty ? null : state.asOf,
-      ))
-        if (item.systemId == systemId && !state.rows.containsKey(item.loanId))
-          item,
-    ];
-    state = state.copy(
-      order: List.unmodifiable([
-        ...state.order,
-        for (final item in added) item.loanId,
-      ]),
-      rows: Map.unmodifiable({
-        ...state.rows,
-        for (final item in added) item.loanId: item,
-      }),
-      section: Map.unmodifiable({
-        ...state.section,
-        for (final item in added) item.loanId: LendingSection.reserved,
-      }),
-      message: lendingAddedMessage(book.title),
-    );
-  }
-
   /// 書込みの後に、その行だけを読み直して差し替える。
   ///
   /// **並びと枠は触らない。** 読み口が返さなければ [offList] の状態を [LendingState.leaving]
@@ -897,40 +842,3 @@ class Lending extends _$Lending {
 List<Branch> lendingBranches(Ref ref, String systemId) => List.unmodifiable(
   ref.watch(libraryProvider(systemId))?.branches ?? const [],
 );
-
-/// 追加の候補。**台帳に在る書誌のうち、この区でまだ生きた記録を持たないもの。**
-///
-/// **キーワードによる書誌検索ではない**（`lending.md` §6）。外へは一切問い合わせず、既に
-/// アプリが持っている書誌を出すだけである。モックの追加ダイアログが絞っているのも、
-/// 同じくローカルの `catalog` から `registeredBookIds` を除いたものである。新しい書誌は
-/// 予約画面から入る（§5）。
-///
-/// **除外は一覧が持っている行から決める。** ここで台帳へ問い直すと、この画面が「読み直す
-/// 契機は2つだけ」と決めたものの外に3つ目ができる。台帳の側の判断は `saveReservation` が
-/// `active-wip` で下すので、取りこぼしても二重には登録されない。
-@riverpod
-List<ReservationBook> lendingAddCandidates(Ref ref, String systemId) {
-  final taken = {
-    for (final item in ref.watch(lendingProvider).active)
-      if (item.systemId == systemId) item.bookId,
-  };
-  return List.unmodifiable([
-    for (final book in ref.watch(compositionProvider).loadReservationBooks())
-      if (!taken.contains(book.id)) book,
-  ]);
-}
-
-/// 候補の絞り込み。**書名・著者・ISBN を1本の文字列として見る**（モックの `book-query`）。
-///
-/// **全角・半角の正規化はしない。** `dart:core` に NFKC が無く、1つの入力欄のために
-/// 依存を増やす理由が無い。空白で区切った語は AND で当てる。
-bool matchesAddQuery(ReservationBook book, String query) {
-  final haystack = [
-    book.title,
-    ...book.authors,
-    book.isbn13 ?? '',
-  ].join(' ').toLowerCase();
-  final words = query.toLowerCase().split(RegExp(r'\s+'))
-    ..removeWhere((word) => word.isEmpty);
-  return words.every(haystack.contains);
-}
