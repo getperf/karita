@@ -25,4 +25,18 @@
 
 ## 提出
 
-未提出。Partner Center で Start update から Submission 8 を作成し、1.0.7.0 へ差し替える。手動公開設定を維持する。
+未提出。Partner Center で Start update から Submission 8（1152921505702630806）を作成（In draft）。
+
+- 日本語リリースノートを 1.0.7 へ更新し保存。1.0.6 の注意書き（予約後は「予約した」で記録）を末尾に残した。説明文は現行機能と一致するため変更なし。
+- 審査向け説明（Additional Testing Information）を 1.0.7 へ更新し保存：変更点4件、試験手順（登録途中の確認・本棚の絞込み・狭い幅）、試験結果、パッケージ SHA-256。
+- Submission options は「Publish now を押すまで公開しない」を維持していることを確認。
+- パッケージ：MSIX が 16.2 MB でブラウザ自動操作のアップロード上限（10 MB）を超えるため、手動でアップロード。1.0.7.0 / X64 の1件のみ、Validated / Updated。1.0.6.0 は除去。
+
+## 提出結果
+
+Submit for certification後、Submission 8のIn certification（Update in certification）を確認。Publish nowを押すまで公開されない設定を維持。公開中はSubmission 7（1.0.6.0）のまま。
+
+## 残件
+
+- 審査通過後に Publish now。
+- 次回以降のパッケージ提出は Microsoft Store Developer CLI（msstore）による自動化を検討。Entra アプリ登録とシークレット発行が前提。
