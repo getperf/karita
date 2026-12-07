@@ -100,8 +100,9 @@ void main() {
       expect(row().histories, hasLength(2));
       expect(row().rating, 4);
       expect(row().review, '記録');
+      // 外した本でも予約すれば読みたいへ戻る（2026-11-30）。返却を取り消すと読みたいに残る。
       app.updateLoan(loanId: another, action: 'reserve');
-      expect(row().state, 'removed');
+      expect(row().state, 'wanted');
     },
   );
 

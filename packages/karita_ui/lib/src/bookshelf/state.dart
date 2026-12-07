@@ -5,6 +5,7 @@ import 'package:karita_domain/karita_domain.dart';
 import 'package:karita_handoff/karita_handoff.dart';
 import 'package:unorm_dart/unorm_dart.dart' as unorm;
 import '../composition.dart';
+import '../lending/state.dart';
 import '../libraries/state.dart';
 import '../shell/navigation.dart';
 
@@ -12,6 +13,103 @@ final bookshelfProvider = FutureProvider<List<ShelfBook>>((ref) async {
   ref.watch(ledgerRevisionProvider);
   return ref.watch(compositionProvider).loadBookshelf(includeHidden: true);
 });
+
+/// 本ごとの手続き中の記録（予約中・取置中・貸出中）。**行の区分と日付、チップの並びに使う。**
+///
+/// 本棚の読み口（`Bookshelf.read`）は状態しか持たない — 館・期限の正本は貸出しの読み口で
+/// ある。ここはその読み口をそのまま使い、**期限の判定と並びの規則を貸出しタブと共有する**
+/// （2026-11-30）。`lendingProvider` は使わない — あちらは貸出しタブへ入ったときだけ読み、
+/// 書込み中は行を動かさないための状態を持つ。
+///
+/// 重複の畳みで実効でない記録（`effective == false`）は出さない。1冊の中は貸出しタブと
+/// 同じ並び（取置中 → 貸出中 → 予約中、それぞれ日付の早い順）にしておく。
+final shelfLoansProvider = FutureProvider<Map<String, List<LoanReportItem>>>((
+  ref,
+) async {
+  ref.watch(ledgerRevisionProvider);
+  final byBook = <String, List<LoanReportItem>>{};
+  for (final item in ref.watch(compositionProvider).loadActiveLoans()) {
+    if (!item.effective || !shelfLoanStatuses.contains(item.status)) continue;
+    (byBook[item.bookId] ??= []).add(item);
+  }
+  for (final items in byBook.values) {
+    items.sort(compareLoanItems);
+  }
+  return byBook;
+});
+
+const shelfLoanStatuses = {'reserved', 'ready_for_pickup', 'borrowed'};
+
+/// 本棚の絞込み。**読みたい・読んだは本棚の状態、予約中・貸出中は手続きの状態である。**
+///
+/// 取置中は貸出中に入れる（2026-11-30）— 受け取りに行く本で、期限を持つ。
+bool shelfInFilter(ShelfBook b, String filter) => switch (filter) {
+  'all' => true,
+  'reserved' => b.activeStatuses.contains('reserved'),
+  'borrowed' =>
+    b.activeStatuses.contains('ready_for_pickup') ||
+        b.activeStatuses.contains('borrowed'),
+  _ => b.state == filter,
+};
+
+/// 行に出す日付。予約中は予約日、取置中は受取期限、貸出中は返却期限。
+String? shelfLoanDate(LoanReportItem item) =>
+    item.status == 'reserved' ? item.reservedOn : deadlineOf(item);
+
+/// 予約中・貸出中のチップの並び。**日付の古い順で、日付の無い本は最後。**
+///
+/// - 予約中：その本の予約のうち最も古い予約日。同じ日は貸出しタブと同じく書き換えた時刻の
+///   早い順（[compareLoanItems]）。
+/// - 貸出中：取置中の受取期限と貸出中の返却期限を**混ぜて**比べる。貸出しタブは取置中を
+///   まとめて先に出すが、ここは期限だけで並べる。受取期限は短いので取置中は自然に上へ来る。
+///
+/// 最後は書名と bookId まで見て必ず決めきる。
+List<ShelfBook> shelfSortByLoan(
+  List<ShelfBook> books,
+  String filter,
+  Map<String, List<LoanReportItem>> loans,
+) {
+  final statuses = filter == 'reserved'
+      ? const {'reserved'}
+      : const {'ready_for_pickup', 'borrowed'};
+  LoanReportItem? first(ShelfBook b) {
+    final items = [
+      for (final item in loans[b.id] ?? const <LoanReportItem>[])
+        if (statuses.contains(item.status)) item,
+    ];
+    if (items.isEmpty) return null;
+    if (filter == 'reserved') return items.first; // compareLoanItems 済み
+    return items.reduce(
+      (a, c) =>
+          (shelfLoanDate(c) ?? '9999-12-31').compareTo(
+                shelfLoanDate(a) ?? '9999-12-31',
+              ) <
+              0
+          ? c
+          : a,
+    );
+  }
+
+  final keys = {for (final b in books) b.id: first(b)};
+  int compare(ShelfBook a, ShelfBook b) {
+    final x = keys[a.id], y = keys[b.id];
+    if (x == null || y == null) {
+      if (x != y) return x == null ? 1 : -1;
+    } else if (filter == 'reserved') {
+      final n = compareLoanItems(x, y);
+      if (n != 0) return n;
+    } else {
+      final n = (shelfLoanDate(x) ?? '9999-12-31').compareTo(
+        shelfLoanDate(y) ?? '9999-12-31',
+      );
+      if (n != 0) return n;
+    }
+    final byTitle = a.title.compareTo(b.title);
+    return byTitle != 0 ? byTitle : a.id.compareTo(b.id);
+  }
+
+  return [...books]..sort(compare);
+}
 
 String shelfSearchKey(String text) => unorm.nfkc(text).toLowerCase().trim();
 

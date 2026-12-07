@@ -57,6 +57,7 @@ class _ShelfSessionState extends ConsumerState<_ShelfSession> {
   String filter = 'all', reason = '', system = '', keyword = '';
   String? selected;
   List<ShelfBook>? lastBooks;
+  Map<String, List<LoanReportItem>>? lastLoans;
   bool opened = false;
   @override
   void initState() {
@@ -118,6 +119,9 @@ class _ShelfSessionState extends ConsumerState<_ShelfSession> {
     opened = opened || ref.watch(currentTabProvider) == ShellTab.bookshelf;
     if (!opened) return const SizedBox.shrink();
     final data = ref.watch(bookshelfProvider);
+    // 手続き中の記録は本棚の表示に添えるだけ。**読み込み前・失敗でも一覧は出す。**
+    final loans = ref.watch(shelfLoansProvider).value ?? lastLoans;
+    if (loans != null) lastLoans = loans;
     final books = data.value ?? lastBooks;
     if (data.hasValue) lastBooks = data.value;
     // 再照会の失敗で詳細の入力Widgetを捨てない。
@@ -165,7 +169,7 @@ class _ShelfSessionState extends ConsumerState<_ShelfSession> {
         final rows = visible
             .where(
               (b) =>
-                  (filter == 'all' || b.state == filter) &&
+                  shelfInFilter(b, filter) &&
                   shelfMatchesKey(b, key) &&
                   (filter != 'read' ||
                       ((reason.isEmpty || b.reason == reason) &&
@@ -175,12 +179,16 @@ class _ShelfSessionState extends ConsumerState<_ShelfSession> {
             .toList();
         // **読みたいを先に、読んだを後に出す**（2026-09-21）。中の順序は台帳の並び
         // （本棚変更の新しい順＋bookId）のままで、まとまりだけを足す安定な分割である。
-        final ordered = [
-          for (final b in rows)
-            if (b.state == 'wanted') b,
-          for (final b in rows)
-            if (b.state != 'wanted') b,
-        ];
+        // 予約中・貸出中は日付の古い順（2026-11-30、`shelfSortByLoan`）。
+        final byLoan = filter == 'reserved' || filter == 'borrowed';
+        final ordered = byLoan
+            ? shelfSortByLoan(rows, filter, loans ?? const {})
+            : [
+                for (final b in rows)
+                  if (b.state == 'wanted') b,
+                for (final b in rows)
+                  if (b.state != 'wanted') b,
+              ];
         final systems = {
           for (final b in visible)
             for (final h in b.histories)
@@ -214,12 +222,16 @@ class _ShelfSessionState extends ConsumerState<_ShelfSession> {
                   Wrap(
                     spacing: 8,
                     children: [
+                      // 予約中・貸出中は手続きの状態（2026-11-30）。取置中は貸出中に入る。
                       for (final entry in const {
                         'all': '全件',
                         'wanted': '読みたい',
                         'read': '読んだ',
+                        'reserved': '予約中',
+                        'borrowed': '貸出中',
                       }.entries)
                         ChoiceChip(
+                          key: ValueKey('shelf.filter.${entry.key}'),
                           label: Text(entry.value),
                           selected: filter == entry.key,
                           onSelected: (_) => setState(() {
@@ -282,12 +294,17 @@ class _ShelfSessionState extends ConsumerState<_ShelfSession> {
                         child: const Text('本を追加'),
                       ),
                       // 蔵書は押されたときだけ照会する。**描画・タブ入場では始めない。**
-                      CheckHoldingsButton(
-                        wanted: [
-                          for (final b in rows)
-                            if (b.state == 'wanted') b,
-                        ],
-                      ),
+                      // 手続き中の本は照会しない（2026-11-30）。予約中・貸出中の絞込みでは
+                      // 対象が無いので出さない。
+                      if (!byLoan)
+                        CheckHoldingsButton(
+                          wanted: [
+                            for (final b in rows)
+                              if (b.state == 'wanted' &&
+                                  b.activeStatuses.isEmpty)
+                                b,
+                          ],
+                        ),
                       const BookshelfExportButton(),
                     ],
                   ),
@@ -313,6 +330,7 @@ class _ShelfSessionState extends ConsumerState<_ShelfSession> {
                         final b = ordered[index];
                         return ShelfRow(
                           book: b,
+                          loans: loans?[b.id],
                           onOpen: () => setState(() => selected = b.id),
                         );
                       },

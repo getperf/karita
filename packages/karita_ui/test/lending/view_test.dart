@@ -4,6 +4,7 @@
 /// そしてスクロール位置の保持。
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -13,15 +14,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:karita_app/karita_app.dart';
+import 'package:karita_handoff/karita_handoff.dart';
 import 'package:karita_platform/karita_platform.dart';
+import 'package:karita_public_api_client/karita_public_api_client.dart';
 import 'package:karita_ui/karita_ui.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory home;
   late Composition app;
+  late List<Uri> opened;
 
   setUp(() async {
+    opened = [];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.llfbandit.app_links/events'),
@@ -32,6 +37,8 @@ void main() {
       paths: WindowsAppPaths.at(home.path)..ensure(),
       settings: const DeviceSettings(),
       mode: const AppMode(DemoMode.memory),
+      // 実ブラウザーを起こさない。
+      openBrowser: (url) async => opened.add(url),
     );
   });
   tearDown(() {
@@ -49,7 +56,13 @@ void main() {
     await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final container = ProviderContainer(
-      overrides: [compositionProvider.overrideWithValue(app)],
+      overrides: [
+        compositionProvider.overrideWithValue(app),
+        // 書誌は取りに行かない。下書きは読込み中のまま残る。
+        reservationLookupProvider.overrideWith(
+          (ref, isbn) => Completer<OpenBdResult>().future,
+        ),
+      ],
     );
     addTearDown(container.dispose);
     // **タブ入場が読み直しの契機である。** 画面を出す前に入場させる。
@@ -790,71 +803,117 @@ void main() {
     }
   });
 
-  /// **追加は台帳に在る書誌からである**（`lending.md` §5・§6）。江戸川は期限切れの1件だけを
-  /// 持つ区で、生きた記録が無い＝一覧が空の区でも足せることを兼ねて見る。
-  testWidgets('［台帳から追加］で台帳の書誌を予約中として足す', (tester) async {
-    final container = await pump(tester);
+  /// **追加の入口はカーリル1つである**（2026-11-29、［台帳から追加］を廃止）。
+  testWidgets('下部バーの追加はカーリルだけ', (tester) async {
+    await pump(tester);
     await openArea(tester, 'Tokyo_Edogawa');
-    expect(
-      container
-          .read(lendingProvider)
-          .sectionOf('Tokyo_Edogawa', LendingSection.reserved),
-      isEmpty,
-    );
-
-    await tapRow(tester, const ValueKey('lending.add.open'));
-    expect(find.byKey(const ValueKey('lending.add.dialog')), findsOneWidget);
-    // **受取館は選ばせない。** 常用館を読み取り専用で出すだけである（§5）。
-    expect(find.textContaining('（常用館）'), findsOneWidget);
-
-    final book = container
-        .read(lendingAddCandidatesProvider('Tokyo_Edogawa'))
-        .first;
-    await tester.tap(find.byKey(ValueKey('lending.add.book.${book.id}')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('lending.add.commit')));
-    await tester.pumpAndSettle();
-
-    final added = container
-        .read(lendingProvider)
-        .sectionOf('Tokyo_Edogawa', LendingSection.reserved);
-    expect(added, hasLength(1));
-    final row = container.read(lendingProvider).rows[added.single]!;
-    expect(row.status, equals('reserved'));
-    expect(row.bookId, equals(book.id));
-    expect(row.pickupLibraryId, isNotNull, reason: '受取館は常用館から決まる');
-    expect(find.byKey(ValueKey('lending.row.${added.single}')), findsOneWidget);
+    expect(find.text('カーリルで探す（新しい本）'), findsOneWidget);
+    expect(find.text('台帳から追加'), findsNothing);
   });
 
-  testWidgets('追加の候補に、この地区で生きている本は出ない', (tester) async {
-    final container = await pump(tester);
-    final live = container
-        .read(lendingProvider)
-        .rows[loanIn(container, 'Tokyo_Katsushika', 'reserved')]!;
-    final candidates = container.read(
-      lendingAddCandidatesProvider('Tokyo_Katsushika'),
-    );
-    expect(candidates.map((book) => book.id), isNot(contains(live.bookId)));
-    // **別の区では候補に戻る。** 除外はこの区の記録だけを見る。
-    expect(
-      container
-          .read(lendingAddCandidatesProvider('Tokyo_Edogawa'))
-          .map((book) => book.id),
-      contains(live.bookId),
-    );
+  /// 予約画面に下書きを1冊置き、貸出し一覧へ戻る。
+  Future<void> leaveDraft(
+    WidgetTester tester,
+    ProviderContainer container, {
+    List<String> isbns = const ['9784274219337'],
+  }) async {
+    final reservation = container.read(reservationProvider.notifier);
+    var id = 0;
+    for (final isbn in isbns) {
+      reservation.receive(
+        BookDelivery(
+          --id,
+          HandoffBook(isbn, Uri.parse('https://calil.jp/book/$isbn')),
+        ),
+      );
+    }
+    container.read(currentTabProvider.notifier).select(ShellTab.lending);
+    await tester.pumpAndSettle();
+  }
+
+  group('予約画面に登録途中の本があるとき（2026-11-29）', () {
+    testWidgets('下書きが無ければ確認せずにカーリルを開く', (tester) async {
+      final container = await pump(tester);
+      await openArea(tester, 'Tokyo_Koto');
+      await tapRow(tester, const ValueKey('lending.calil.open'));
+      expect(find.byKey(const ValueKey('lending.pending')), findsNothing);
+      expect(opened, [Uri.parse('https://calil.jp/')]);
+      expect(container.read(currentTabProvider), equals(ShellTab.lending));
+    });
+
+    testWidgets('［予約画面で続ける］は下書きを残して予約タブへ移る', (tester) async {
+      final container = await pump(tester);
+      await openArea(tester, 'Tokyo_Koto');
+      await leaveDraft(tester, container);
+      await tapRow(tester, const ValueKey('lending.calil.open'));
+
+      expect(find.byKey(const ValueKey('lending.pending')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('lending.pending.discard')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('lending.pending.resume')));
+      await tester.pumpAndSettle();
+
+      expect(opened, isEmpty);
+      expect(container.read(reservationProvider).draft, isNotNull);
+      expect(container.read(currentTabProvider), equals(ShellTab.reserve));
+    });
+
+    testWidgets('［取り消してカーリルへ］は下書きを捨ててカーリルを開く', (tester) async {
+      final container = await pump(tester);
+      await openArea(tester, 'Tokyo_Koto');
+      await leaveDraft(tester, container);
+      await tapRow(tester, const ValueKey('lending.calil.open'));
+      await tester.tap(find.byKey(const ValueKey('lending.pending.discard')));
+      await tester.pumpAndSettle();
+
+      expect(container.read(reservationProvider).draft, isNull);
+      expect(opened, [Uri.parse('https://calil.jp/')]);
+    });
+
+    testWidgets('［閉じる］は何も変えない', (tester) async {
+      final container = await pump(tester);
+      await openArea(tester, 'Tokyo_Koto');
+      await leaveDraft(tester, container);
+      await tapRow(tester, const ValueKey('lending.calil.open'));
+      await tester.tap(find.byKey(const ValueKey('lending.pending.close')));
+      await tester.pumpAndSettle();
+
+      expect(opened, isEmpty);
+      expect(container.read(reservationProvider).draft, isNotNull);
+      expect(container.read(currentTabProvider), equals(ShellTab.lending));
+    });
+
+    testWidgets('受信待ちがあれば取消は出さず、続けるだけにする', (tester) async {
+      final container = await pump(tester);
+      await openArea(tester, 'Tokyo_Koto');
+      await leaveDraft(
+        tester,
+        container,
+        isbns: const ['9784274219337', '9784048930659'],
+      );
+      expect(container.read(reservationProvider).waiting, hasLength(1));
+      await tapRow(tester, const ValueKey('lending.calil.open'));
+
+      expect(
+        find.byKey(const ValueKey('lending.pending.discard')),
+        findsNothing,
+      );
+      expect(find.textContaining('受信待ちの1冊'), findsOneWidget);
+    });
   });
 
   /// `lending.md` §4「常用館が未設定のシステムでは予約を記録できない」。**保存まで進ませず、
   /// 本を選ばせる前に止める。** 墨田だけが未設定の区である（デモ fixture）。
-  testWidgets('常用館が決まっていない区では、追加の前に図書館管理へ渡す', (tester) async {
+  testWidgets('常用館が決まっていない区では、カーリルを開く前に図書館管理へ渡す', (tester) async {
     final container = await pump(tester);
     await openArea(tester, 'Tokyo_Sumida');
-    await tapRow(tester, const ValueKey('lending.add.open'));
+    await tapRow(tester, const ValueKey('lending.calil.open'));
 
-    expect(find.byKey(const ValueKey('lending.add.dialog')), findsNothing);
-    expect(find.byKey(const ValueKey('lending.add.preferred')), findsOneWidget);
+    expect(find.byKey(const ValueKey('lending.preferred')), findsOneWidget);
 
-    await tester.tap(find.byKey(const ValueKey('lending.add.preferred.open')));
+    await tester.tap(find.byKey(const ValueKey('lending.preferred.open')));
     await tester.pumpAndSettle();
     expect(container.read(currentTabProvider), equals(ShellTab.settings));
     expect(
@@ -926,7 +985,7 @@ void main() {
     await openArea(tester, 'Tokyo_Koto');
 
     expect(
-      find.byKey(const ValueKey('lending.add.open')),
+      find.byKey(const ValueKey('lending.calil.open')),
       findsNothing,
       reason: '常用館を設定しに行く先が無い',
     );
@@ -1032,9 +1091,6 @@ void main() {
       await shoot('select');
       container.read(lendingSelectionProvider.notifier).end();
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('lending.add.open')));
-      await tester.pumpAndSettle();
-      await shoot('add');
     });
   }
 }

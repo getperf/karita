@@ -17,6 +17,7 @@ import 'package:karita_public_api_client/karita_public_api_client.dart';
 import '../book_cover.dart';
 import '../composition.dart';
 import '../density.dart';
+import '../lending/state.dart';
 import '../theme.dart';
 import 'holdings.dart';
 import 'shared.dart';
@@ -93,23 +94,25 @@ class CheckHoldingsButton extends ConsumerWidget {
 /// 外へ出るリンクを上へ離し、下段を本棚の中の操作にそろえた。代わりに書名の幅が
 /// Amazon ぶん減る。
 class ShelfRow extends ConsumerWidget {
-  const ShelfRow({required this.book, required this.onOpen});
+  const ShelfRow({required this.book, required this.onOpen, this.loans});
   final ShelfBook book;
   final VoidCallback onOpen;
+
+  /// この本の手続き中の記録（`shelfLoansProvider`）。**読み込み前は `null`** で、そのときは
+  /// 状態の語だけを出す。
+  final List<LoanReportItem>? loans;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final url = shelfCalilUrl(book.isbn13);
     // 補助情報は1行にまとめる。**行ごとに1本増えると、件数ぶん縦に効く。**
-    final meta = [
-      if (book.state == 'read')
-        '${book.reason}'
-            '${book.latestReturn == null ? '' : '・返却日 ${book.latestReturn}'}',
-      // 読みたいと予約中は併存する。手続き中は本棚からも分かるようにする。
-      if (book.activeStatuses.isNotEmpty)
-        book.activeStatuses.map(_loanLabel).join('・'),
-    ].join('・');
+    final meta = book.state == 'read'
+        ? '${book.reason}'
+              '${book.latestReturn == null ? '' : '・返却日 ${book.latestReturn}'}'
+        : '';
+    // 手続き中の本は蔵書を照会しない（2026-11-30）。もう予約・借りている本である。
+    final active = book.activeStatuses.isNotEmpty;
     return Container(
       key: ValueKey('shelf.row.${book.id}'),
       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -165,8 +168,11 @@ class ShelfRow extends ConsumerWidget {
                 ),
                 if (meta.isNotEmpty)
                   Text(meta, style: theme.textTheme.bodySmall),
+                // 読みたいと予約中は併存する。手続き中は本棚からも分かるようにする。
+                if (active) _LoanLine(book: book, loans: loans),
                 // 未確認の館が残っているときだけ出す。語は下段のバッジが持つ。
-                if (book.state == 'wanted') _HoldingsDetail(book: book),
+                if (book.state == 'wanted' && !active)
+                  _HoldingsDetail(book: book),
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final status = _StateBadge(book: book, onOpen: onOpen);
@@ -187,7 +193,7 @@ class ShelfRow extends ConsumerWidget {
                               ),
                             ],
                           );
-                    final holdings = book.state == 'wanted'
+                    final holdings = book.state == 'wanted' && !active
                         ? _HoldingsBadge(book: book, url: url)
                         : null;
                     final remove = _RemoveButton(book: book);
@@ -459,6 +465,53 @@ class _HoldingsDetail extends ConsumerWidget {
       detail,
       key: ValueKey('shelf.holdings.detail.${book.id}'),
       style: Theme.of(context).textTheme.bodySmall,
+    );
+  }
+}
+
+/// 手続きの行。**`予約中 江戸川区 03-15、貸出中 葛飾区 12-12` の形で、区切りでだけ折り返す**
+/// （2026-11-30）。
+///
+/// - 日付は `MM-DD` だけで、「予約」「期限」の語を付けない。予約中は予約日、取置中は
+///   受取期限、貸出中は返却期限である（`shelfLoanDate`）。
+/// - 並びは取置中 → 貸出中 → 予約中、それぞれ日付の早い順（`shelfLoansProvider`）。
+/// - 1件を途中で折り返さない。広い Windows では1行、狭い Android では件ごとに下へ回る。
+/// - 期限切れの1件だけを警告色にする。大きさは変えない。
+/// - 記録の読み込み前は状態の語だけを出す。
+class _LoanLine extends StatelessWidget {
+  const _LoanLine({required this.book, required this.loans});
+  final ShelfBook book;
+  final List<LoanReportItem>? loans;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final style = theme.textTheme.bodySmall;
+    final items = loans;
+    if (items == null || items.isEmpty) {
+      return Text(book.activeStatuses.map(_loanLabel).join('・'), style: style);
+    }
+    return Wrap(
+      key: ValueKey('shelf.loans.${book.id}'),
+      children: [
+        for (final (index, item) in items.indexed)
+          Text(
+            [
+                  _loanLabel(item.status),
+                  item.systemName,
+                  if (shelfLoanDate(item) case final date?
+                      when date.length >= 10)
+                    date.substring(5, 10),
+                ].join(' ') +
+                (index < items.length - 1 ? '、' : ''),
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+            style: isOverdue(item)
+                ? style?.copyWith(color: theme.colorScheme.error)
+                : style,
+          ),
+      ],
     );
   }
 }

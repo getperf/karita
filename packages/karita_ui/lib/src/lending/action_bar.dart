@@ -9,17 +9,17 @@
 /// — モックが `.selection-mode .screen { padding-bottom: 134px }` でやっているのは、
 /// `position: fixed` のバーが本文へ重なるからである。
 ///
-/// ## 取消は一括、追加はこの画面の中
+/// ## 取消は一括、追加はカーリルから
 ///
-/// どちらもモックに合わせた。理由は [LendingSelection]（一括）と [Lending.addBook]（追加）に
-/// 書いてある。**バーを1つ作れば両方が載る。**
+/// 取消の理由は [LendingSelection] に書いてある。**追加の入口は［カーリルで探す］1つである**
+/// （2026-11-29）。以前あった［台帳から追加］は廃止した — 利用者は本が台帳に在るかを知らず、
+/// 知っていても選ぶ理由が無い。カーリル経由でも台帳に在る書誌は ISBN で再利用される。
 library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:karita_app/karita_app.dart';
 
-import '../book_cover.dart';
 import '../density.dart';
 import '../libraries/state.dart';
 import '../libraries/wording.dart';
@@ -29,7 +29,7 @@ import 'shared.dart';
 import 'state.dart';
 import 'wording.dart';
 
-/// 詳細の下部バー。**追加はいつでも、取消の確定は選択中だけ出る。**
+/// 詳細の下部バー。**カーリルはいつでも、取消の確定は選択中だけ出る。**
 class LendingActionBar extends ConsumerWidget {
   const LendingActionBar(this.systemId, {super.key});
 
@@ -65,24 +65,7 @@ class LendingActionBar extends ConsumerWidget {
                   minimumSize: Size(0, density.control),
                 ),
                 onPressed: () => _openCalil(context, ref),
-                child: const Text('カーリルで予約'),
-              ),
-            ),
-          if (known)
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton(
-                key: const ValueKey('lending.add.open'),
-                // **破線の枠は採らない**（モックの `.bar-add` は `border-style: dashed`）。
-                // [BorderSide] に破線が無く、1つのボタンのために [CustomPainter] を増やす
-                // ほどの意味は無い。主色の枠で「本文ではなく足す操作」は十分に読める。
-                style: OutlinedButton.styleFrom(
-                  minimumSize: Size(0, density.control),
-                  foregroundColor: scheme.primary,
-                  side: BorderSide(color: scheme.primary),
-                ),
-                onPressed: () => _openAdd(context, ref),
-                child: const Text('台帳から追加'),
+                child: const Text('カーリルで探す（新しい本）'),
               ),
             ),
           if (selection.active)
@@ -130,31 +113,86 @@ class LendingActionBar extends ConsumerWidget {
     );
   }
 
-  /// 追加を開く。**常用館が決まっていない区では、そこで止めて図書館管理へ渡す。**
-  ///
-  /// `lending.md` §4 は「予約画面が保存直前に止め、図書館管理での設定へ誘導する」としている。
-  /// **同じ規則を、保存まで進ませずに満たす** — 受取館は記録の必須項目なので、常用館が
-  /// 決まっていない区では本を選んでも必ず `preferred-branch` で弾かれる。
   /// カーリルを開いて予約を始める。この区を初期選択にし、保存後はここへ戻る。
+  ///
+  /// **常用館が決まっていない区では、カーリルを開く前に止めて図書館管理へ渡す。**
+  /// `lending.md` §4 は「予約画面が保存直前に止め、図書館管理での設定へ誘導する」としている。
+  /// **同じ規則を、本を探させる前に満たす** — 受取館は記録の必須項目なので、常用館が
+  /// 決まっていない区では本を選んでも必ず `preferred-branch` で弾かれる。
   Future<void> _openCalil(BuildContext context, WidgetRef ref) async {
     final preferred = ref.read(preferredBranchProvider(systemId));
     if (preferred.state != PreferredBranchState.resolved) {
       await _openPreferredBranchGate(context, ref, preferred);
       return;
     }
+    if (!context.mounted) return;
+    if (!await _settlePendingDraft(context, ref)) return;
     await ref.read(reservationProvider.notifier).startFromLending(systemId);
   }
 
-  Future<void> _openAdd(BuildContext context, WidgetRef ref) async {
-    final preferred = ref.read(preferredBranchProvider(systemId));
-    if (preferred.state != PreferredBranchState.resolved) {
-      await _openPreferredBranchGate(context, ref, preferred);
-      return;
-    }
-    await showDialog<void>(
+  /// **予約画面に登録途中の本があれば、カーリルを開く前に止める**（2026-11-29）。
+  ///
+  /// 止めないと、送った本は受信待ちへ回り、タブも替わらず、この区から始めた文脈（区の初期
+  /// 選択と保存後の戻り先）も失われる。手入力の下書きも止める — 届いた本が黙って置き換え、
+  /// 入力が消えるからである。
+  ///
+  /// **受信待ちがあるとき（と保存中）は［予約画面で続ける］だけにする。** 取り消しても受信待ちの
+  /// 先頭が次の下書きになり、同じ確認にまた当たる。
+  ///
+  /// 戻り値は、カーリルを開いてよいか。
+  Future<bool> _settlePendingDraft(BuildContext context, WidgetRef ref) async {
+    final reservation = ref.read(reservationProvider);
+    final draft = reservation.draft;
+    if (draft == null) return true;
+    final title = draft.title.trim().isNotEmpty
+        ? draft.title.trim()
+        : draft.isbn ?? '書名未入力';
+    final waiting = reservation.waiting.length;
+    final canDiscard = waiting == 0 && !reservation.saving;
+    final choice = await showDialog<_PendingChoice>(
       context: context,
-      builder: (_) => _AddDialog(systemId),
+      builder: (context) => AlertDialog(
+        key: const ValueKey('lending.pending'),
+        title: const Text('予約画面に登録途中の本があります'),
+        content: Text(
+          [
+            '「$title」',
+            if (waiting > 0) '受信待ちの$waiting冊も先に登録か取消をしてください。',
+          ].join('\n'),
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('lending.pending.close'),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('閉じる'),
+          ),
+          if (canDiscard)
+            TextButton(
+              key: const ValueKey('lending.pending.discard'),
+              onPressed: () =>
+                  Navigator.of(context).pop(_PendingChoice.discard),
+              child: const Text('取り消してカーリルへ'),
+            ),
+          FilledButton(
+            key: const ValueKey('lending.pending.resume'),
+            onPressed: () => Navigator.of(context).pop(_PendingChoice.resume),
+            child: const Text('予約画面で続ける'),
+          ),
+        ],
+      ),
     );
+    switch (choice) {
+      case _PendingChoice.resume:
+        ref.read(currentTabProvider.notifier).select(ShellTab.reserve);
+        return false;
+      case _PendingChoice.discard:
+        final notifier = ref.read(reservationProvider.notifier);
+        notifier.discard();
+        // 取消が通らなかった（保存が始まった等）ならカーリルへは進まない。
+        return ref.read(reservationProvider).draft == null;
+      case null:
+        return false;
+    }
   }
 
   Future<void> _openPreferredBranchGate(
@@ -165,12 +203,12 @@ class LendingActionBar extends ConsumerWidget {
     final go = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        key: const ValueKey('lending.add.preferred'),
+        key: const ValueKey('lending.preferred'),
         title: const Text('常用館が決まっていません'),
         content: Text(
           'この地区の受取館は常用館から決まります'
           '（いまは「${preferredBranchValue(preferred)}」）。'
-          '図書館管理で選んでから追加してください。',
+          '図書館管理で選んでから予約してください。',
         ),
         actions: [
           TextButton(
@@ -178,7 +216,7 @@ class LendingActionBar extends ConsumerWidget {
             child: const Text('閉じる'),
           ),
           TextButton(
-            key: const ValueKey('lending.add.preferred.open'),
+            key: const ValueKey('lending.preferred.open'),
             onPressed: () => Navigator.of(context).pop(true),
             child: const Text('図書館管理へ'),
           ),
@@ -195,140 +233,4 @@ class LendingActionBar extends ConsumerWidget {
   }
 }
 
-/// 追加ダイアログ。**台帳に在る書誌から1冊選んで、予約中として記録する。**
-///
-/// **受取館は選ばせない**（`lending.md` §5「`予約` では館を選ばせない」）。モックには
-/// `pickup-branch` の `<select>` があるが、`Reservations.save` は常用館を引く側で、選ばせる
-/// 引数を持たない。**常用館を読み取り専用で出し**、違う館へ行くなら足した行の受取館リンク
-/// から直す（§4）。
-class _AddDialog extends ConsumerStatefulWidget {
-  const _AddDialog(this.systemId);
-
-  final String systemId;
-
-  @override
-  ConsumerState<_AddDialog> createState() => _AddDialogState();
-}
-
-class _AddDialogState extends ConsumerState<_AddDialog> {
-  final _query = TextEditingController();
-  String _filter = '';
-  String? _picked;
-
-  @override
-  void dispose() {
-    _query.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final systemId = widget.systemId;
-    final name = ref.watch(libraryProvider(systemId))?.name ?? systemId;
-    final preferred = ref.watch(preferredBranchProvider(systemId));
-    final candidates = [
-      for (final book in ref.watch(lendingAddCandidatesProvider(systemId)))
-        if (matchesAddQuery(book, _filter)) book,
-    ];
-    final picked = candidates.where((book) => book.id == _picked).firstOrNull;
-
-    return AlertDialog(
-      key: const ValueKey('lending.add.dialog'),
-      title: Text('$nameへ図書を追加'),
-      content: SizedBox(
-        width: 420,
-        // **高さは上限だけを決める**（2026-09-20 の直し）。固定にすると候補が数件のときに
-        // 下が空き、多いときは末尾の行が注記へ食い込む。
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                key: const ValueKey('lending.add.query'),
-                controller: _query,
-                decoration: const InputDecoration(labelText: '書名・著者・ISBN'),
-                onChanged: (value) => setState(() => _filter = value.trim()),
-              ),
-              const SizedBox(height: 8),
-              // **受取館は読み取り専用の1行である。** 選ばせない理由は class の解説。
-              Text(
-                '受取館 ${preferredBranchValue(preferred)}（常用館）',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 8),
-              Flexible(
-                child: candidates.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 24),
-                        child: Text(
-                          _filter.isEmpty
-                              ? 'この地区へ足せる書誌がありません。'
-                              : '該当する書誌がありません。',
-                        ),
-                      )
-                    : ListView.builder(
-                        key: const ValueKey('lending.add.list'),
-                        shrinkWrap: true,
-                        itemCount: candidates.length,
-                        itemBuilder: (context, index) {
-                          final book = candidates[index];
-                          return ListTile(
-                            key: ValueKey('lending.add.book.${book.id}'),
-                            selected: book.id == _picked,
-                            leading: BookCoverView(
-                              width: 28,
-                              colorSeed: book.id,
-                              title: book.title,
-                              isbn13: book.isbn13,
-                            ),
-                            title: Text(
-                              book.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              [
-                                book.authors.join(' '),
-                                book.isbn13 ?? '',
-                              ].where((part) => part.isNotEmpty).join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            onTap: () => setState(() => _picked = book.id),
-                          );
-                        },
-                      ),
-              ),
-              // **一覧と注記の間に線を引く。** 候補が上限まで並ぶと、スクロールで切れた行が
-              // 注記のすぐ上に来て、どこまでが一覧かが読めない。
-              const Divider(height: 9),
-              // **新しい書誌の入口はここではない**（`lending.md` §5・§6）。
-              Text('ここに無い本は［カーリルで予約］から登録します。', style: theme.textTheme.bodySmall),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('閉じる'),
-        ),
-        FilledButton(
-          key: const ValueKey('lending.add.commit'),
-          onPressed: picked == null
-              ? null
-              : () {
-                  ref
-                      .read(lendingProvider.notifier)
-                      .addBook(systemId: systemId, book: picked);
-                  Navigator.of(context).pop();
-                },
-          child: const Text('予約中で追加'),
-        ),
-      ],
-    );
-  }
-}
+enum _PendingChoice { resume, discard }

@@ -144,7 +144,7 @@ class Reservation extends _$Reservation {
   DateTime? _originAt;
   String? _originOperation;
 
-  /// 貸出し一覧の［カーリルで予約］。区を初期選択として持たせ、カーリルを開く。
+  /// 貸出し一覧の［カーリルで探す（新しい本）］。区を初期選択として持たせ、カーリルを開く。
   Future<void> startFromLending(String systemId) {
     _originSystem = systemId;
     _originAt = DateTime.now();

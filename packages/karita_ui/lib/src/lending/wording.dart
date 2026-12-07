@@ -132,22 +132,3 @@ String lendingCancelledMessage(int done, int failed) {
   return failed == 0 ? head : '$head$failed件は取消せませんでした。［↻ 更新］で読み直してください。';
 }
 
-/// 追加できたとき。**入ったのは予約中である**（`lending.md` §5）。
-String lendingAddedMessage(String title) => '$title を予約中として追加しました。';
-
-/// 追加できなかったとき。**`saveReservation` が投げる code をこの画面の言葉にする。**
-///
-/// **[lendingIssueMessage] と混ぜない。** あちらは1行の更新が投げる code の表で、ここは
-/// 予約の記録が投げる `ReservationIssue` の表である。同じ地区を相手にしていても、直しに行く
-/// 先（図書館管理）を添えるかどうかが違う。
-String lendingAddIssueMessage(String code) => switch (code) {
-  'active-wip' => 'この本はこの地区で予約中・取置中・貸出中です。追加していません。',
-  'preferred-branch' => 'この地区の常用館が設定されていません。図書館管理で選んでから追加してください。',
-  'no-system' => '追加する地区がありません。',
-  'book-deleted' => 'この書誌は削除されています。',
-  'book-identity-conflict' => 'この書誌のISBNが記録と食い違います。',
-  'ambiguous-book' => '同じISBNの本が複数あります。書誌の重複を確認してください。',
-  'isbn-invalid' => 'この書誌のISBNが正しくありません。',
-  'reservation-date' => '予約日を記録できませんでした。',
-  _ => '追加できませんでした（$code）。',
-};
